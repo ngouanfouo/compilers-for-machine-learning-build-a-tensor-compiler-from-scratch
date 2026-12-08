@@ -28,7 +28,7 @@ python scaffold.py
 - [x] **16.** Lowerer
 - [x] **17.** ReduceLowerer
 - [x] **18.** run_kernel_np
-- [ ] **19.** render_kernel
+- [x] **19.** render_kernel
 - [ ] **20.** schedule
 - [ ] **21.** Compiled
 - [ ] **22.** split_range

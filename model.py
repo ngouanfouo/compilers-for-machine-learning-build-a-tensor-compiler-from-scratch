@@ -1762,8 +1762,89 @@ def run_kernel_np(k, bufs):
         out[...] = out_flat.reshape(out.shape)
     return out
 
-# Step 19 - render_kernel (not yet solved)
-# TODO: implement
+# Step 19 - render_kernel
+import re
+
+
+def render_kernel(k):
+    r = CRenderer()
+    r.push()
+
+    def ct(dt):
+        for name in ("float16", "float32", "float64", "bfloat16"):
+            f = getattr(dtypes, name, None)
+            if f is not None and dt == f:
+                return "float"
+        return "int"
+
+    def render_reduce(red):
+        # 1) declare every accumulator with its init
+        for acc, init, update in red.accs:
+            r.emit(f"{ct(acc.dtype)} acc{acc.arg} = {r.expr(init)};")
+        # 2) open loops for the reduce ranges
+        for rng in red.ranges:
+            size = rng.src[0].arg
+            r.emit(f"for (int r{rng.arg} = 0; r{rng.arg} < {size}; r{rng.arg}++) {{")
+            r.push()
+        # 3) render nested body (deeper reduces)
+        for b in red.body:
+            render_reduce(b)
+        # 4) evaluate every update into its own variable...
+        assigns = [(acc, r.expr(update)) for acc, _, update in red.accs]
+        # 5) ...then assign them all
+        for acc, v in assigns:
+            r.emit(f"acc{acc.arg} = {v};")
+        # 6) close loops
+        for rng in red.ranges:
+            r.pop()
+            r.emit("}")
+
+    # output loop nest (skip size-1 axes stored as CONST)
+    for rng in k.out_ranges:
+        if rng.op == Ops.CONST:
+            continue
+        size = rng.src[0].arg
+        r.emit(f"for (int r{rng.arg} = 0; r{rng.arg} < {size}; r{rng.arg}++) {{")
+        r.push()
+
+    # body: reductions
+    for stmt in k.body:
+        render_reduce(stmt)
+
+    # stores (inside output loops, outside reduce loops)
+    for idx, val in k.stores:
+        i_s = r.expr(idx)
+        v_s = r.expr(val)
+        r.emit(f"data0[{i_s}] = {v_s};")
+
+    # close output loops
+    for rng in k.out_ranges:
+        if rng.op == Ops.CONST:
+            continue
+        r.pop()
+        r.emit("}")
+
+    body = "\n".join(r.lines)
+
+    # data0 is the written output; data1..dataN are read-only inputs.
+    # N comes from the buffers the body actually references, so it does
+    # not depend on whether k.params includes the output buffer.
+    used = {int(m) for m in re.findall(r"\bdata(\d+)\b", body)}
+    n_inputs = max(used | {0})
+
+    sig_parts = ["float* restrict data0"]
+    for i in range(1, n_inputs + 1):
+        sig_parts.append(f"const float* restrict data{i}")
+    sig = f"void {k.name}({', '.join(sig_parts)})"
+
+    return sig + " {\n" + body + "\n}\n"
+
+
+def run_kernel_c(k, bufs):
+    src = render_kernel(k)
+    lib = compile_c(src)
+    call_kernel(lib, k.name, bufs)
+    return bufs[0]
 
 # Step 20 - schedule (not yet solved)
 # TODO: implement
